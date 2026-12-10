@@ -19,7 +19,7 @@ services:
   # left alone.
   loadgen:
     build: loadgen/
-    container_name: loadgen
+    container_name: project-loadgen
     init: true
     networks:
       lakehouse_net:

@@ -9,7 +9,7 @@ services:
     # after 2.5.0 (floci-io/floci#8472) and no release has it yet. Switch to the
     # first release that includes it (2.6.0 or later) once one ships.
     image: floci/floci:nightly-11152026
-    container_name: floci
+    container_name: project-floci
     networks:
       lakehouse_net:
     ports:
@@ -38,7 +38,7 @@ services:
   # Spark engine itself, so the query engine still runs locally. It is
   # configured exactly as it would be against real AWS Glue.
   spark-iceberg:
-    container_name: spark-iceberg
+    container_name: project-spark-iceberg
     build: spark/
     networks:
       lakehouse_net:
