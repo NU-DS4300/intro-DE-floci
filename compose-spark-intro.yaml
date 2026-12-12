@@ -32,3 +32,5 @@ services:
       - AWS_REGION=us-east-1
       - AWS_DEFAULT_REGION=us-east-1
       - AWS_ENDPOINT_URL=http://floci:4566
+    volumes:
+      - ./data:/app/data:ro
