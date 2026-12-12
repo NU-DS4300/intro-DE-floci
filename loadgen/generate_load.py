@@ -9,6 +9,7 @@ Safe to rerun: Existing RDS instances are reused, populated database tables are 
 import csv
 import json
 import os 
+import time
 import zipfile
 from collections import defaultdict
 from pathlib import Path
@@ -25,7 +26,6 @@ MASTER_USER = "postgresuser"
 MASTER_PASSWORD = "postgrespw"
 BUCKET = "prescriber"
 MONGO_DB = "pharma" 
-LABEL_DIR = Path("/data/source")
 MONGO_BATCH_SIZE = 500 
 
 DATA_DIR = Path(__file__).with_name("data")
@@ -146,9 +146,9 @@ def save_labels(collection, batch):
 
 
 def populate_mongo():
-    files = sorted(LABEL_DIR.glob("drug-label-*.json.zip"))
+    files = sorted(DATA_DIR.glob("drug-label-*.json.zip"))
     if not files:
-        log(f"no drug label files in {LABEL_DIR}, skipping MongoDB")
+        log(f"no drug label files in {DATA_DIR}, skipping MongoDB")
         return
 
     db = MongoClient(os.environ["MONGO_URI"])[MONGO_DB]
