@@ -14,22 +14,29 @@ is left as it is.
 """
 
 import json
+import os 
 import random
 import time
+import zipfile
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import boto3
+import ijson
 import psycopg
 from botocore.exceptions import ClientError
 from faker import Faker
+from pymongo import MongoClient, ReplaceOne
 
 DB_INSTANCE = "oneshop-db"
 DB_NAME = "oneshop"
 MASTER_USER = "postgresuser"
 MASTER_PASSWORD = "postgrespw"
 BUCKET = "oneshop-pageviews"
+MONGO_DB = "pharma" 
+LABEL_DIR = Path("/data/source")
+MONGO_BATCH_SIZE = 500 
 
 N_USERS = 10_000
 N_ITEMS = 1_000
@@ -215,12 +222,52 @@ def populate_pageviews():
         )
     log(f"wrote {N_PAGEVIEWS} page views to s3://{BUCKET} as {len(by_hour)} hourly objects")
 
+def read_labels(zip_path):
+    """Yield one drug label at a time from a zipped openFDA file."""
+    with zipfile.ZipFile(zip_path) as archive:
+        with archive.open(archive.namelist()[0]) as f:
+            yield from ijson.items(f, "results.item", use_float=True)
+
+
+def save_labels(collection, batch):
+    """Insert a batch of labels, replacing any that are already stored."""
+    collection.bulk_write(
+        [ReplaceOne({"_id": label["id"]}, label, upsert=True) for label in batch],
+        ordered=False,
+    )
+
+
+def populate_mongo():
+    files = sorted(LABEL_DIR.glob("drug-label-*.json.zip"))
+    if not files:
+        log(f"no drug label files in {LABEL_DIR}, skipping MongoDB")
+        return
+
+    db = MongoClient(os.environ["MONGO_URI"])[MONGO_DB]
+    for path in files:
+        if db.load_log.find_one({"_id": path.name}):
+            log(f"{path.name} already loaded")
+            continue
+        batch, read = [], 0
+        for label in read_labels(path):
+            batch.append(label)
+            read += 1
+            if len(batch) == MONGO_BATCH_SIZE:
+                save_labels(db.drug_labels, batch)
+                batch = []
+        if batch:
+            save_labels(db.drug_labels, batch)
+        db.load_log.insert_one({"_id": path.name, "documents_read": read})
+        log(f"{path.name}: read {read} labels")
+
+    log(f"MongoDB baseline count: {db.drug_labels.count_documents({})}")
 
 def main():
     endpoint = ensure_rds_instance()
     with connect(endpoint) as conn:
         populate_postgres(conn)
     populate_pageviews()
+    populate_mongo()
     log("done")
 
 
