@@ -101,18 +101,23 @@ def copy_file(cur, table, path, delimiter="|"):
             while chunk := f.read(65536):
                 copy.write(chunk)
 
+
+def table_count(cur, table):
+    cur.execute(f"SELECT count(*) FROM {table}")
+    return cur.fetchone()[0]
+
 def populate_postgres(conn):
     """Initialize PostgreSQL tables and populate with file data."""
     with conn.cursor() as cur:
         cur.execute(Path(__file__).with_name("bootstrap.sql").read_text())
         for table, filename in POSTGRES_TABLES.items():
              # Check whether table already contains data
-            cur.execute(f"SELECT count(*) FROM {table}")
-            if cur.fetchone()[0] > 0:
-                log(f"{table} already populated")
+            if table_count(cur, table) > 0:
+                log(f"{table} already populated: {table_count(cur, table):,} rows")
                 continue
             copy_file(cur, table, DATA_DIR / "postgres" / filename)
-            log(f"loaded {filename} into {table}")
+            log(f"loaded {filename} into {table}: {table_count(cur, table):,} rows")
+
 
 LOCAL_FILE = DATA_DIR / "s3" / "MUP_DPR_RY26_P04_V10_DY24_NPIBN.csv"
 S3_KEY = "prescribers/prescribers.csv"
@@ -126,9 +131,13 @@ def populate_bucket():
         log(f"created s3://{BUCKET}")
     if s3.list_objects_v2(Bucket=BUCKET, MaxKeys=1)["KeyCount"] > 0:
         log(f"s3://{BUCKET} already has objects")
-        return
-    s3.upload_file(str(LOCAL_FILE), BUCKET, S3_KEY)
-    log(f"uploaded s3://{BUCKET}/{S3_KEY}")
+    else:
+        s3.upload_file(str(LOCAL_FILE), BUCKET, S3_KEY)
+        log(f"uploaded s3://{BUCKET}/{S3_KEY}")
+    obj = s3.get_object(Bucket=BUCKET, Key=S3_KEY)
+    rows = sum(1 for _ in obj["Body"].iter_lines()) - 1  # minus header
+    log(f"s3://{BUCKET}/{S3_KEY}: {obj['ContentLength']:,} bytes, {rows:,} rows")
+
 
 def read_labels(zip_path):
     """Yield one drug label at a time from a zipped openFDA file."""
@@ -144,11 +153,11 @@ def save_labels(collection, batch):
         ordered=False,
     )
 
-
+MONGO_DIR = DATA_DIR / "mongo"
 def populate_mongo():
-    files = sorted(DATA_DIR.glob("drug-label-*.json.zip"))
+    files = sorted(MONGO_DIR.glob("drug-label-*.json.zip"))
     if not files:
-        log(f"no drug label files in {DATA_DIR}, skipping MongoDB")
+        log(f"no drug label files in {MONGO_DIR}, skipping MongoDB")
         return
 
     db = MongoClient(os.environ["MONGO_URI"])[MONGO_DB]
