@@ -1,57 +1,41 @@
-"""Create OneShop's source systems on Floci and fill them with mock data.
+"""Create source systems on Floci and populate them with data from files stored in data folder.
 
-- Amazon RDS for PostgreSQL instance `oneshop-db`, database `oneshop`: the
-  users, items, and purchases tables, plus a read-only `etluser` login.
-- S3 bucket `oneshop-pageviews`: website page-view events as JSON Lines, one
-  object per hour under yyyy/mm/dd/hh/ (the layout Kinesis Data Firehose uses).
+Amazon RDS for PostgreSQL instance formularynetwork-db, database formularynetwork:
+formulary,cost, plan, geographic
 
-The data carries a few deliberate defects for the silver layer to handle:
-missing and malformed emails, negative item prices, lowercase categories, and
-page views of pages that are not items.
-
-Safe to rerun: an existing instance, populated tables, or a non-empty bucket
-is left as it is.
+Amazon S3 bucket prescriber: Upload the prescriber dataset from data/s3/MUP_DPR_RY26_P04_V10_DY24_NPIBN.csv to prescribers/prescribers.csv.
+Safe to rerun: Existing RDS instances are reused, populated database tables are left unchanged, and a non-empty S3 bucket is not overwritten.
 """
-
+import csv
 import json
-import random
+import os 
 import time
+import zipfile
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import boto3
+import ijson
 import psycopg
 from botocore.exceptions import ClientError
-from faker import Faker
+from pymongo import MongoClient, ReplaceOne
 
-DB_INSTANCE = "oneshop-db"
-DB_NAME = "oneshop"
+DB_INSTANCE = "formularynetwork-db"
+DB_NAME = "formularynetwork"
 MASTER_USER = "postgresuser"
 MASTER_PASSWORD = "postgrespw"
-BUCKET = "oneshop-pageviews"
+BUCKET = "prescriber"
+MONGO_DB = "pharma" 
+MONGO_BATCH_SIZE = 500 
 
-N_USERS = 10_000
-N_ITEMS = 1_000
-N_PURCHASES = 20_000
-N_PAGEVIEWS = 20_000
-USER_HISTORY_DAYS = 90  # users signed up over the last 90 days
-ACTIVITY_DAYS = 7  # purchases and page views cover the last 7 days
+DATA_DIR = Path(__file__).with_name("data")
 
-CATEGORIES = ["electronics", "books", "home", "garden", "toys", "sports", "beauty", "grocery", "clothing", "office"]
-ADJECTIVES = ["Classic", "Smart", "Compact", "Deluxe", "Eco", "Portable", "Premium", "Rustic", "Ultra", "Vintage"]
-NOUNS = ["Lamp", "Backpack", "Blender", "Notebook", "Speaker", "Kettle", "Chair", "Puzzle", "Jacket", "Planter",
-         "Headphones", "Mug", "Racket", "Serum", "Desk", "Novel", "Drone", "Candle", "Sneakers", "Toaster"]
-CHANNELS = ["web", "mobile_app", "email", "social"]
-CHANNEL_WEIGHTS = [50, 30, 10, 10]
-NON_ITEM_PAGES = ["/", "/cart", "/checkout", "/search", "/account"]
-
-rng = random.Random(4300)
-Faker.seed(4300)
-fake = Faker()
-# Postgres TIMESTAMP columns hold naive UTC.
-NOW = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
-
+POSTGRES_TABLES = {
+    "formulary": ("basic drugs formulary file  20241231.txt"),
+    "cost": ("beneficiary cost file  20241231.txt"),
+    "plan": ("plan information  20241231.txt"), 
+    "geographic": ("geographic locator file 20241231.txt")
+}
 
 def log(message):
     print(f"[loadgen] {message}")
@@ -104,85 +88,36 @@ def connect(endpoint):
             time.sleep(2)
 
 
-def random_time(days, end=NOW):
-    return end - timedelta(seconds=rng.uniform(0, days * 86_400))
-
-
-def user_rows():
-    for _ in range(N_USERS):
-        first, last = fake.first_name(), fake.last_name()
-        roll = rng.random()
-        if roll < 0.03:
-            email = None
-        elif roll < 0.06:
-            # Malformed: no domain, no @, or no top-level domain.
-            local = f"{first}.{last}".lower()
-            email = rng.choice([f"{local}@", f"{local}.example.com", f"{local}@example"])
-        else:
-            email = fake.email()
-        created = random_time(USER_HISTORY_DAYS)
-        yield first, last, email, created, created + timedelta(days=rng.uniform(0, 3))
-
-
-def item_rows():
-    for _ in range(N_ITEMS):
-        price = round(rng.uniform(2, 500), 2)
-        if rng.random() < 0.01:
-            price = -price  # data-entry error the silver layer clamps to 0
-        created = random_time(365)
-        yield (
-            f"{rng.choice(ADJECTIVES)} {rng.choice(NOUNS)}",
-            rng.choice(CATEGORIES),
-            price,
-            rng.randint(0, 500),
-            created,
-            created + timedelta(days=rng.uniform(0, 30)),
-        )
-
-
-def purchase_rows(item_prices):
-    for _ in range(N_PURCHASES):
-        item_id = rng.randint(1, N_ITEMS)
-        created = random_time(ACTIVITY_DAYS)
-        yield (
-            rng.randint(1, N_USERS),
-            item_id,
-            rng.randint(1, 5),
-            abs(item_prices[item_id]),  # unit price at the time of purchase
-            created,
-            created + timedelta(minutes=rng.uniform(0, 120)),
-        )
-
-
-def copy_rows(cur, table, columns, rows):
-    with cur.copy(f"COPY {table} ({', '.join(columns)}) FROM STDIN") as copy:
-        for row in rows:
-            copy.write_row(row)
-
+def copy_file(cur, table, path, delimiter="|"):
+    """Load data from a txt file into a PostgreSQL table."""
+    with open(path, newline="", encoding="cp1252", errors="replace") as f:
+        # First row is header
+        columns = next(csv.reader(f, delimiter=delimiter))
+        f.seek(0)
+        stmt = (f"COPY {table} ({', '.join(columns)}) FROM STDIN "
+                f"WITH (FORMAT csv, HEADER true, DELIMITER '{delimiter}')")
+        # Stream the file in chunks
+        with cur.copy(stmt) as copy:
+            while chunk := f.read(65536):
+                copy.write(chunk)
 
 def populate_postgres(conn):
+    """Initialize PostgreSQL tables and populate with file data."""
     with conn.cursor() as cur:
         cur.execute(Path(__file__).with_name("bootstrap.sql").read_text())
-        cur.execute("SELECT count(*) FROM users")
-        if cur.fetchone()[0] > 0:
-            log("Postgres tables already populated")
-            return
+        for table, filename in POSTGRES_TABLES.items():
+             # Check whether table already contains data
+            cur.execute(f"SELECT count(*) FROM {table}")
+            if cur.fetchone()[0] > 0:
+                log(f"{table} already populated")
+                continue
+            copy_file(cur, table, DATA_DIR / "postgres" / filename)
+            log(f"loaded {filename} into {table}")
 
-        items = list(item_rows())
-        copy_rows(cur, "users", ["first_name", "last_name", "email", "created_at", "updated_at"], user_rows())
-        copy_rows(cur, "items", ["name", "category", "price", "inventory", "created_at", "updated_at"], items)
-        # SERIAL ids start at 1 in insert order.
-        item_prices = {i: row[2] for i, row in enumerate(items, start=1)}
-        copy_rows(
-            cur,
-            "purchases",
-            ["user_id", "item_id", "quantity", "purchase_price", "created_at", "updated_at"],
-            purchase_rows(item_prices),
-        )
-        log(f"loaded {N_USERS} users, {N_ITEMS} items, {N_PURCHASES} purchases into Postgres")
+LOCAL_FILE = DATA_DIR / "s3" / "MUP_DPR_RY26_P04_V10_DY24_NPIBN.csv"
+S3_KEY = "prescribers/prescribers.csv"
 
-
-def populate_pageviews():
+def populate_bucket():
     s3 = boto3.client("s3")
     try:
         s3.head_bucket(Bucket=BUCKET)
@@ -190,37 +125,57 @@ def populate_pageviews():
         s3.create_bucket(Bucket=BUCKET)
         log(f"created s3://{BUCKET}")
     if s3.list_objects_v2(Bucket=BUCKET, MaxKeys=1)["KeyCount"] > 0:
-        log(f"s3://{BUCKET} already has events")
+        log(f"s3://{BUCKET} already has objects")
+        return
+    s3.upload_file(str(LOCAL_FILE), BUCKET, S3_KEY)
+    log(f"uploaded s3://{BUCKET}/{S3_KEY}")
+
+def read_labels(zip_path):
+    """Yield one drug label at a time from a zipped openFDA file."""
+    with zipfile.ZipFile(zip_path) as archive:
+        with archive.open(archive.namelist()[0]) as f:
+            yield from ijson.items(f, "results.item", use_float=True)
+
+
+def save_labels(collection, batch):
+    """Insert a batch of labels, replacing any that are already stored."""
+    collection.bulk_write(
+        [ReplaceOne({"_id": label["id"]}, label, upsert=True) for label in batch],
+        ordered=False,
+    )
+
+
+def populate_mongo():
+    files = sorted(DATA_DIR.glob("drug-label-*.json.zip"))
+    if not files:
+        log(f"no drug label files in {DATA_DIR}, skipping MongoDB")
         return
 
-    rng.seed(4301)  # same events whether or not Postgres was populated in this run
-    by_hour = defaultdict(list)
-    for _ in range(N_PAGEVIEWS):
-        received = random_time(ACTIVITY_DAYS)
-        url = f"/products/{rng.randint(1, N_ITEMS)}" if rng.random() < 0.85 else rng.choice(NON_ITEM_PAGES)
-        event = {
-            "user_id": rng.randint(1, N_USERS),
-            "url": url,
-            "channel": rng.choices(CHANNELS, CHANNEL_WEIGHTS)[0],
-            "received_at": received.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
-        by_hour[received.replace(minute=0, second=0, microsecond=0)].append(event)
+    db = MongoClient(os.environ["MONGO_URI"])[MONGO_DB]
+    for path in files:
+        if db.load_log.find_one({"_id": path.name}):
+            log(f"{path.name} already loaded")
+            continue
+        batch, read = [], 0
+        for label in read_labels(path):
+            batch.append(label)
+            read += 1
+            if len(batch) == MONGO_BATCH_SIZE:
+                save_labels(db.drug_labels, batch)
+                batch = []
+        if batch:
+            save_labels(db.drug_labels, batch)
+        db.load_log.insert_one({"_id": path.name, "documents_read": read})
+        log(f"{path.name}: read {read} labels")
 
-    for hour, events in sorted(by_hour.items()):
-        events.sort(key=lambda e: e["received_at"])
-        s3.put_object(
-            Bucket=BUCKET,
-            Key=f"{hour:%Y/%m/%d/%H}/pageviews-{hour:%Y%m%d%H}.json",
-            Body="\n".join(json.dumps(e) for e in events).encode(),
-        )
-    log(f"wrote {N_PAGEVIEWS} page views to s3://{BUCKET} as {len(by_hour)} hourly objects")
-
+    log(f"MongoDB baseline count: {db.drug_labels.count_documents({})}")
 
 def main():
     endpoint = ensure_rds_instance()
     with connect(endpoint) as conn:
         populate_postgres(conn)
-    populate_pageviews()
+    populate_bucket()
+    populate_mongo()
     log("done")
 
 
