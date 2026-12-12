@@ -47,7 +47,7 @@ services:
       mongo: 
         condition: service_healthy
     volumes: 
-     - ./data/mongo:/data/source:ro
+     - ./data:/app/data:ro
     environment:
       - AWS_ACCESS_KEY_ID=000000000000
       - AWS_SECRET_ACCESS_KEY=test
