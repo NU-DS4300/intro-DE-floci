@@ -10,26 +10,52 @@ import boto3
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, lit
 
-DB_INSTANCE = "oneshop-db"
-DB_NAME = "oneshop"
+DB_INSTANCE = "formularynetwork-db"
+DB_NAME = "formularynetwork"
 USERNAME = "etluser"
 PASSWORD = "etlpassword"
 
 # Source table -> (bronze table, [(column, Iceberg type)]). Casting makes the
 # Postgres -> Iceberg type mapping explicit (SERIAL arrives as INT, for example).
 TABLES = {
-    "users": ("bronze.users", [
-        ("id", "bigint"), ("first_name", "string"), ("last_name", "string"), ("email", "string"),
-        ("created_at", "timestamp"), ("updated_at", "timestamp"),
+    "geographic": ("bronze.geographic", [
+        ("countyname", "string"), ("statename", "string"), ("county", "string"), ("ma_region_code", "string"),
+        ("ma_region", "string"), ("pdp_region_code", "string"), ("pdp_region", "string")
     ]),
-    "items": ("bronze.items", [
-        ("id", "bigint"), ("name", "string"), ("category", "string"), ("price", "decimal(7,2)"),
-        ("inventory", "int"), ("created_at", "timestamp"), ("updated_at", "timestamp"),
+    "plan": ("bronze.plan", [
+        ("id", "int"), ("contract_id", "string"), ("plan_id", "string"), ("segment_id", "string"),
+        ("contract_name", "string"), ("plan_name", "string"), ("formulary_id", "string"),
+        ("premium", "decimal(12,2)"), ("deductible", "decimal(12,2)"),
+        ("ma_region_code", "string"), ("pdp_region_code", "string"),
+        ("state", "string"), ("county_code", "string"),
+        ("snp", "string"), ("plan_suppressed_yn", "string"),
     ]),
-    "purchases": ("bronze.purchases", [
-        ("id", "bigint"), ("user_id", "bigint"), ("item_id", "bigint"), ("quantity", "int"),
-        ("purchase_price", "decimal(12,2)"), ("created_at", "timestamp"), ("updated_at", "timestamp"),
+    "cost": ("bronze.cost", [
+        ("id", "int"), ("contract_id", "string"), ("plan_id", "string"), ("segment_id", "string"),
+        ("coverage_level", "int"), ("tier", "int"), ("days_supply", "int"),
+
+        ("cost_type_pref", "int"), ("cost_amt_pref", "decimal(12,2)"),
+        ("cost_min_amt_pref", "decimal(12,2)"), ("cost_max_amt_pref", "decimal(12,2)"),
+
+        ("cost_type_nonpref", "int"), ("cost_amt_nonpref", "decimal(12,2)"),
+        ("cost_min_amt_nonpref", "decimal(12,2)"), ("cost_max_amt_nonpref", "decimal(12,2)"),
+
+        ("cost_type_mail_pref", "int"), ("cost_amt_mail_pref", "decimal(12,2)"),
+        ("cost_min_amt_mail_pref", "decimal(12,2)"), ("cost_max_amt_mail_pref", "decimal(12,2)"),
+
+        ("cost_type_mail_nonpref", "int"), ("cost_amt_mail_nonpref", "decimal(12,2)"),
+        ("cost_min_amt_mail_nonpref", "decimal(12,2)"), ("cost_max_amt_mail_nonpref", "decimal(12,2)"),
+
+        ("tier_specialty_yn", "string"), ("ded_applies_yn", "string"),
     ]),
+    "formulary": ("bronze.formulary", [
+        ("id", "int"), ("formulary_id", "string"), ("formulary_version", "string"),
+        ("contract_year", "string"), ("rxcui", "string"), ("ndc", "string"),
+        ("tier_level_value", "int"), ("quantity_limit_yn", "string"),
+        ("quantity_limit_amount", "string"), ("quantity_limit_days", "string"),
+        ("prior_authorization_yn", "string"), ("step_therapy_yn", "string"),
+    ]),
+
 }
 
 
