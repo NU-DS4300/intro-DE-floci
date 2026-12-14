@@ -108,19 +108,19 @@ def extract_prescribers(prefix):
     return source_count, [name]
 
 
-# ------------------------------------------------- dataset -> how to get it
-DATASETS = {
+# -------------------------------------------------
+datasets = {
     table: (f"RDS PostgreSQL ({DB_INSTANCE}, table {table})",
             lambda prefix, table=table: extract_postgres(table, prefix))
     for table in POSTGRES_TABLES
 }
-DATASETS["drug_labels"] = ("MongoDB (pharma.drug_labels)", extract_mongo)
-DATASETS["prescribers"] = (f"S3 (s3://{PRESCRIBER_BUCKET}/{PRESCRIBER_KEY})", extract_prescribers)
+datasets["drug_labels"] = ("MongoDB (pharma.drug_labels)", extract_mongo)
+datasets["prescribers"] = (f"S3 (s3://{PRESCRIBER_BUCKET}/{PRESCRIBER_KEY})", extract_prescribers)
 
 
 def load_dataset(dataset):
     """Extract one dataset, check its counts, and write its manifest."""
-    source_system, extract = DATASETS[dataset]
+    source_system, extract = datasets[dataset]
     extract_time = datetime.now(timezone.utc)
     prefix = f"raw/{dataset}/{extract_time:%Y-%m-%d}/"
     log(f"{dataset}: extracting from {source_system}")
@@ -149,10 +149,10 @@ def load_dataset(dataset):
 
 
 def main():
-    chosen = sys.argv[1:] or list(DATASETS)
-    unknown = set(chosen) - set(DATASETS)
+    chosen = sys.argv[1:] or list(datasets)
+    unknown = set(chosen) - set(datasets)
     if unknown:
-        raise SystemExit(f"Unknown dataset(s): {', '.join(unknown)}. Choose from: {', '.join(DATASETS)}")
+        raise SystemExit(f"Unknown dataset(s): {', '.join(unknown)}. Choose from: {', '.join(datasets)}")
 
     failed = [dataset for dataset in chosen if not load_dataset(dataset)]
     if failed:
