@@ -120,7 +120,7 @@ DATASETS["prescribers"] = (f"S3 (s3://{PRESCRIBER_BUCKET}/{PRESCRIBER_KEY})", ex
 
 def load_dataset(dataset):
     """Extract one dataset, check its counts, and write its manifest."""
-    source_system, extract = DATASETS[dataset]
+    data, extract = DATASETS[dataset]
     extract_time = datetime.now(timezone.utc)
     prefix = f"raw/{dataset}/{extract_time:%Y-%m-%d}/"
     log(f"{dataset}: extracting from {source_system}")
